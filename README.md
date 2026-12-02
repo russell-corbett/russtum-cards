@@ -935,6 +935,76 @@ watch_time:
 
 ---
 
+## Russtum Status Bar
+
+The view badge bar as **one card**, so it can sit once at the top of each view instead of copying the same badges onto every view. Chips look like Home Assistant's own view badges: pill shape, the same spacing, wrapping and centred. They update live and use the same visibility rules (`state`, `state_not`, `numeric_state`, `screen` media queries, `user`, `and`, `or`).
+
+Tap actions run through Home Assistant's own action handler, so confirmation dialogs, `navigate`, `perform-action`, `toggle` and `more-info` behave exactly as they do on badges.
+
+**When no chip is showing, the card hides itself** and Home Assistant removes its space. If it's the only card in its section, the section goes too, so there's no gap at the top of the view. It stays visible while you edit the dashboard, with a hint explaining why it would be hidden.
+
+### Your chips live in one file
+
+So every view shares one list, and your entity IDs stay out of this repository, the chips go in a file in your Home Assistant config:
+
+`/config/www/russtum-status-bar-chips.js` (served as `/local/russtum-status-bar-chips.js`):
+
+```js
+window.RusstumStatusBarChips = {
+  nav: [      // shown in mode: full and mode: nav
+    { "type": "entity", "entity": "zone.home", "display_type": "minimal",
+      "tap_action": { "action": "navigate", "navigation_path": "/lovelace/home" },
+      "visibility": [{ "condition": "screen", "media_query": "(max-width: 768px)" }] },
+  ],
+  alerts: [   // shown in mode: full and mode: alerts
+    { "type": "entity", "entity": "sensor.updates_available", "name": "Updates", "icon": "mdi:package-up",
+      "color": "blue", "show_name": true, "tap_action": { "action": "navigate", "navigation_path": "/config/updates" },
+      "visibility": [{ "condition": "numeric_state", "entity": "sensor.updates_available", "above": 0 },
+                     { "condition": "screen", "media_query": "(min-width: 769px)" }] },
+  ],
+};
+```
+
+Each chip has the same shape as a view badge, so existing badge YAML or JSON copies straight in. Fields are `entity`, `name`, `icon`, `color`, `show_name`, `show_state`, `show_icon`, `display_type`, `state_content`, `tap_action`, `hold_action` and `visibility`. After editing the file, refresh the dashboard. A plain list works too; give chips `group: nav` or `group: alert` for `mode` to filter them.
+
+The file is loaded with a plain script tag rather than fetched, so it also works when the dashboard is cast to a Google or Nest display.
+
+### Card options
+
+```yaml
+type: custom:russtum-status-bar
+mode: full          # full (default) | alerts | nav
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `mode` | `full` | `full`: every chip; `alerts`: alert chips only; `nav`: navigation chips only |
+| `chips_file` | `/local/russtum-status-bar-chips.js` | Where the chips come from |
+| `chips` | — | Chips right in the card config instead of the file |
+
+Colours take HA's names (`red`, `amber`, `deep-orange`, `accent`…), `state`, or any CSS colour.
+
+### At the top of a sections view
+
+Add a full-width section with just this card as the view's first section, and remove the view's `badges:`:
+
+```yaml
+type: sections
+max_columns: 4
+sections:
+  - type: grid
+    column_span: 4
+    cards:
+      - type: custom:russtum-status-bar
+        grid_options:
+          columns: full
+  # …the view's other sections
+```
+
+Use `mode: alerts` on views that only had the alert badges.
+
+---
+
 ## Development
 
 Edit the cards in `src/` and push to `master`. Bump `VERSION` for each release; it's shown in the browser console banner and as `window.RusstumCards.version`. The **Build bundle** GitHub Action rebuilds `russtum-cards.js` from `src/` and commits it for you, so don't edit the bundle by hand. Run `git pull` before your next push to pick up that commit.
