@@ -30,6 +30,10 @@
  *   mode: full            # full (default) | alerts | nav
  *   chips_file: /local/russtum-status-bar-chips.js   # default
  *   chips: [ … ]          # Optional: chips right here instead of the file
+ *
+ * Special chip: { type: backups } shows only while a backup job is failed or
+ * stale (uses backup-card's logic; takes the same jobs / stale_hours options,
+ * plus name, icon, color and tap_action).
  */
 
 const SB_FILE = '/local/russtum-status-bar-chips.js';
@@ -114,76 +118,7 @@ const SB_DEFAULT_CONTENT = {
 };
 const SB_HIDDEN_ZERO = { valve: ['current_position'], cover: ['current_position'], fan: ['percentage'], light: ['brightness'] };
 const SB_SEP = ' · ';
-const SB_WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-const SB_DAY_MS = 86400000;
-
-const sbCapitalize = (str) => {
-  const first = str.codePointAt(0);
-  if (first === undefined) return str;
-  const letter = String.fromCodePoint(first);
-  return letter.toUpperCase() + str.slice(letter.length);
-};
-
-function sbFirstWeekday(locale) {
-  const fw = locale?.first_weekday;
-  if (!fw || fw === 'language') {
-    try {
-      const l = new Intl.Locale(locale?.language || navigator.language);
-      const info = l.weekInfo || (typeof l.getWeekInfo === 'function' ? l.getWeekInfo() : null);
-      if (info) return info.firstDay % 7;
-    } catch (e) { /* fall through */ }
-    return 1;
-  }
-  return SB_WEEKDAYS.includes(fw) ? SB_WEEKDAYS.indexOf(fw) : 1;
-}
-
-const sbStartOfWeek = (d, weekStartsOn) => {
-  const r = new Date(d);
-  r.setDate(r.getDate() - ((r.getDay() - weekStartsOn + 7) % 7));
-  return r;
-};
-
-// HA's selectUnit (src/common/util/select-unit.ts).
-function sbSelectUnit(from, to, locale) {
-  const T = { second: 59, minute: 59, hour: 22, day: 5, week: 4, month: 11 };
-  const secs = (+from - +to) / 1000;
-  if (Math.abs(secs) < T.second) return { value: Math.round(secs), unit: 'second' };
-  const mins = secs / 60;
-  if (Math.abs(mins) < T.minute) return { value: Math.round(mins), unit: 'minute' };
-  const hours = secs / 3600;
-  if (Math.abs(hours) < T.hour) return { value: Math.round(hours), unit: 'hour' };
-  const fromDate = new Date(from), toDate = new Date(to);
-  fromDate.setHours(0, 0, 0, 0);
-  toDate.setHours(0, 0, 0, 0);
-  const days = Math.round((fromDate - toDate) / SB_DAY_MS);
-  if (days === 0) return { value: Math.round(hours), unit: 'hour' };
-  if (Math.abs(days) < T.day) return { value: days, unit: 'day' };
-  const ws = sbFirstWeekday(locale);
-  const weeks = Math.trunc(Math.round((sbStartOfWeek(fromDate, ws) - sbStartOfWeek(toDate, ws)) / SB_DAY_MS) / 7);
-  if (weeks === 0) return { value: days, unit: 'day' };
-  if (Math.abs(weeks) < T.week) return { value: weeks, unit: 'week' };
-  const years = fromDate.getFullYear() - toDate.getFullYear();
-  const months = years * 12 + fromDate.getMonth() - toDate.getMonth();
-  if (months === 0) return { value: weeks, unit: 'week' };
-  if (Math.abs(months) < T.month || years === 0) return { value: months, unit: 'month' };
-  return { value: Math.round(years), unit: 'year' };
-}
-
-// HA's relativeTime (src/common/datetime/relative_time.ts).
-function sbRelativeTime(from, locale, to, includeTense = true) {
-  const lang = locale?.language || navigator.language;
-  const diff = sbSelectUnit(from, to ?? Date.now(), locale);
-  if (includeTense) return new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'long' }).format(diff.value, diff.unit);
-  return new Intl.NumberFormat(lang, { style: 'unit', unit: diff.unit, unitDisplay: 'long' }).format(Math.abs(diff.value));
-}
-
-// hui-timestamp-display with capitalize: "relative" (default) or "total" (uptime).
-function sbTimestamp(ts, locale, format = 'relative') {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
-  const text = format === 'total' ? sbRelativeTime(new Date(), locale, d, false) : sbRelativeTime(d, locale);
-  return sbCapitalize(text);
-}
+const sbTimestamp = (ts, locale, format) => window.RusstumShared.timestamp(ts, locale, format);
 
 // Older badges used display_type; translate it the way HA does.
 function sbFlags(chip) {
@@ -229,7 +164,7 @@ class RusstumStatusBar extends HTMLElement {
     const mode = this._config.mode;
     let list;
     try { list = sbNormalize(source); } catch (e) { this._error = e.message; list = []; }
-    const chips = list.filter((c) => c && typeof c === 'object' && c.entity)
+    const chips = list.filter((c) => c && typeof c === 'object' && (c.entity || c.type === 'backups'))
       .filter((c) => mode === 'full' || !c.group || c.group === (mode === 'nav' ? 'nav' : 'alert'));
     this._chips = chips;
     this._watch = this._collectEntities(chips);
@@ -252,7 +187,7 @@ class RusstumStatusBar extends HTMLElement {
     this._hass = hass;
     if (!this._config) return;
     if (this._loading) this._loadFile();
-    if (old && this._watch.every((id) => old.states[id] === hass.states[id])) return;
+    if (old && [...this._watch, ...(this._extraWatch || [])].every((id) => old.states[id] === hass.states[id])) return;
     this._render(true);
   }
 
@@ -333,7 +268,19 @@ class RusstumStatusBar extends HTMLElement {
     }
   }
 
-  _visible(chip) { return (chip.visibility || []).every((c) => this._check(c)); }
+  _visible(chip) {
+    if (chip.type === 'backups' && !this._backupProblems(chip).length) return false;
+    return (chip.visibility || []).every((c) => this._check(c));
+  }
+
+  // type: backups chips use backup-card's job logic (window.RusstumBackups):
+  // shown only while a backup job is failed or stale.
+  _backupProblems(chip) {
+    if (!window.RusstumBackups) return [];
+    const sum = window.RusstumBackups.summary(this._hass, chip);
+    this._extraWatch = [...new Set([...(this._extraWatch || []), ...sum.watch])];
+    return sum.problems;
+  }
 
   // ── Rendering ────────────────────────────────────────────────────────────
   // Same text a native view badge shows (HA's <state-display>). Sets
@@ -383,21 +330,25 @@ class RusstumStatusBar extends HTMLElement {
     if (!this._config || !h) return;
     const shown = [];
     this._ticking = false;
+    this._extraWatch = [];
     this._chips.forEach((chip, i) => { if (this._visible(chip)) shown.push(i); });
     this._shown = shown;
 
     const html = shown.map((i) => {
       const chip = this._chips[i];
-      const st = h.states[chip.entity];
-      const { showName, showState, showIcon } = sbFlags(chip);
-      const name = chip.name || st?.attributes?.friendly_name || chip.entity;
-      const state = showState ? this._stateText(chip, st) : '';
+      const backups = chip.type === 'backups' ? this._backupProblems(chip) : null;
+      const st = backups ? { entity_id: 'sensor.backups', state: 'problem', attributes: {} } : h.states[chip.entity];
+      const { showName, showState, showIcon } = sbFlags(backups ? { show_name: true, ...chip } : chip);
+      const name = chip.name || (backups ? 'Backups' : st?.attributes?.friendly_name || chip.entity);
+      const state = !showState ? '' : backups
+        ? (backups.length === 1 ? `${backups[0].name} ${backups[0].status === 'failed' ? 'failed' : 'stale'}` : `${backups.length} need attention`)
+        : this._stateText(chip, st);
       const label = showName && showState ? name : '';
       const content = showState ? state : showName ? name : '';
       const iconOnly = !content && !label;
-      const color = sbColor(chip.color, st);
+      const color = sbColor(chip.color || (backups ? 'red' : undefined), st);
       const na = !st || SB_NA.includes(st.state);
-      const action = chip.tap_action?.action ?? 'more-info';
+      const action = chip.tap_action?.action ?? (backups ? 'none' : 'more-info');
       const aria = [name, state].filter(Boolean).join(': ');
       return `<div class="badge ${iconOnly ? 'icon-only' : ''} ${na ? 'na' : ''} ${action === 'none' ? 'static' : ''}" data-i="${i}"
           role="${action === 'none' ? 'status' : 'button'}" ${action === 'none' ? '' : 'tabindex="0"'} aria-label="${sbEsc(aria)}" title="${sbEsc(aria)}"
@@ -480,9 +431,9 @@ class RusstumStatusBar extends HTMLElement {
     this.shadowRoot.querySelectorAll('ha-state-icon[data-i]').forEach((el) => {
       const chip = this._chips[Number(el.dataset.i)];
       const st = h.states[chip.entity];
-      if (!customElements.get('ha-state-icon')) {
-        // Outside HA's frontend: fall back to ha-icon with the configured icon.
-        const icon = chip.icon || st?.attributes?.icon || 'mdi:information-outline';
+      if (chip.type === 'backups' || !customElements.get('ha-state-icon')) {
+        // No entity (backups chip), or outside HA's frontend: a plain ha-icon.
+        const icon = chip.icon || st?.attributes?.icon || (chip.type === 'backups' ? 'mdi:backup-restore' : 'mdi:information-outline');
         el.replaceWith(Object.assign(document.createElement('ha-icon'), { icon }));
         return;
       }
@@ -497,7 +448,7 @@ class RusstumStatusBar extends HTMLElement {
     const chip = this._chips[i];
     if (!chip) return;
     const key = `${kind}_action`;
-    const config = { entity: chip.entity, tap_action: chip.tap_action || { action: 'more-info' } };
+    const config = { entity: chip.entity, tap_action: chip.tap_action || { action: chip.type === 'backups' ? 'none' : 'more-info' } };
     if (chip.hold_action) config.hold_action = chip.hold_action;
     if (chip.double_tap_action) config.double_tap_action = chip.double_tap_action;
     if ((config[key]?.action ?? (kind === 'tap' ? 'more-info' : 'none')) === 'none') return;

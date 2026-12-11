@@ -1005,6 +1005,99 @@ Use `mode: alerts` on views that only had the alert badges.
 
 ---
 
+## Backup Card
+
+Every backup job on one card: whether it's **OK, running (spinner), queued, failed or stale**, when it last succeeded (in red after 36 h, or "Never succeeded"), how long it took, and a **Run now** button. Run now needs a second tap within 4 s to confirm. A header pill says "All good" or how many jobs need attention.
+
+- **Home Assistant backups:** from the backup integration (`sensor.backup_manager_state`, last successful / attempted / next automatic backup). It shows *failed* when the last attempt didn't succeed.
+- **Backrest jobs:** from the **Backup Monitor** integration, found automatically. Backrest's internal maintenance plan (`*_system_*`, job id `_system_`) is always ignored, because it always looks stale. `last_result` maps as follows: `STATUS_SUCCESS` is OK, `STATUS_INPROGRESS` is running, `STATUS_PENDING` is queued, and anything else is failed. A job's `*_stale` sensor marks it stale, even while it runs. The host's failed-jobs count and health show as notes.
+- **Jobs Home Assistant can't see** are shown greyed out as "Not monitored" until you give them an `entity` (on / ok / problem) or a `last_success` timestamp sensor.
+
+```yaml
+type: custom:backup-card
+title: Backups
+stale_hours: 36            # default
+jobs:                      # leave out to show Home Assistant + every Backrest job found
+  - type: home_assistant
+  - type: backrest
+    name: Photos (nas)
+    job: nas_photos        # → sensor.backrest_nas_photos_last_result, _last_success, _last_duration,
+                           #   binary_sensor.backrest_nas_photos_stale, button.backrest_nas_photos_run_now
+  - name: Game world (server)
+    icon: mdi:minecraft
+    # entity: binary_sensor.game_backup_ok        # add later; until then "Not monitored"
+    # last_success: sensor.game_backup_last_success
+```
+
+Each Backrest entity can be overridden per job: `last_result`, `last_success`, `last_duration`, `stale`, `run_now`, `healthy` and `failed_jobs`. `host` defaults to the first part of `job`.
+
+**Status bar chip.** Add `{ type: backups }` to your russtum-status-bar chips. It shows only while a job is failed or stale, for example "Backups: Photos (nas) stale". It takes the same `jobs` / `stale_hours`, plus `name`, `icon`, `color`, `tap_action` and `visibility`.
+
+---
+
+## Alarm Card
+
+A bedside-style alarm:
+- **The wake time, big.** Tap it for −/+ buttons and a time picker.
+- **An on/off switch.**
+- **When it will next ring**: today, tomorrow or the next workday. It asks the **Workday** integration (`workday.check_date`), so holidays count. It warns when the person isn't home, because the alarm automations only run when they are.
+- **Status pills**, e.g. "Sunrise 6:45" at wake −15 min, a Sonos backup alarm with its own time, "Alex home".
+- **Small toggles** for the automations behind it.
+
+```yaml
+type: custom:alarm-card
+title: Alarm
+wake_time: input_datetime.alex_wake_time
+alarm: input_boolean.alex_alarm
+workday: binary_sensor.workday_sensor
+person: person.alex
+pills:
+  - {name: Sunrise, icon: mdi:weather-sunset-up, entity: automation.alex_sunrise_lights, offset_minutes: -15}
+  - {name: Sonos backup, icon: mdi:speaker, entity: switch.bedroom_speaker_alarm}   # shows the alarm's own time
+automations:
+  - {entity: automation.alex_wake_up_alarm, name: Wake-up alarm}
+  - {entity: automation.alex_sunrise_lights, name: Sunrise lights}
+```
+
+| Option | Description |
+|---|---|
+| `wake_time` | Time-only `input_datetime` (required) |
+| `alarm` | `input_boolean` on/off |
+| `workday` | Workday sensor; without it every day counts |
+| `person` | Pill, plus the "won't ring while away" warning |
+| `pills[]` | `entity`, `name`, `icon`, `offset_minutes` (time = wake + offset). A switch with a `time` attribute, such as a Sonos alarm, shows that time |
+| `automations[]` | Small on/off toggles |
+| `step_minutes` | −/+ step when editing (default 5) |
+
+---
+
+## House Mode Card
+
+A segmented control for a house-mode `input_select` (Regular / Guest / Party…). Under it is every entity carrying a **label**, with its state, grouped by other labels, so it's obvious what guest or party mode has turned off. The card turns **amber** whenever the mode isn't the normal one. Labels come from Home Assistant's entity registry.
+
+```yaml
+type: custom:house-mode-card
+entity: input_select.house_mode
+normal: Regular Operations                     # default: the first option
+label: automation_state                        # list entities with this label
+groups: [motion_lighting, dynamic_lighting]    # sub-groups; the rest go under "Other"
+```
+
+---
+
+## Appliance Card
+
+Washer, dryer and dishwasher: **Running** and for how long (with live watts), **Done** and how long ago (with a **Clear** button), or **Idle**. It reads the helpers a cycle automation keeps: `input_text.<name>_cycle` ("start time|energy" while running), `input_boolean.<name>_done`, `sensor.<name>_power_minute_average` and, optionally, `binary_sensor.<name>_running`.
+
+```yaml
+type: custom:appliance-card
+title: Laundry & dishes
+layout: list            # or compact: one row of small tiles (kitchen display)
+appliances: [washer, dryer, dishwasher]     # or {name, id, icon, cycle, done, power, running}
+```
+
+---
+
 ## Development
 
 Edit the cards in `src/` and push to `master`. Bump `VERSION` for each release; it's shown in the browser console banner and as `window.RusstumCards.version`. The **Build bundle** GitHub Action rebuilds `russtum-cards.js` from `src/` and commits it for you, so don't edit the bundle by hand. Run `git pull` before your next push to pick up that commit.

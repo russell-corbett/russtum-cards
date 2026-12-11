@@ -4,6 +4,7 @@
  *   RusstumShared.color('blue')      → { rgb, solid }  CSS for a named colour or hex
  *   RusstumShared.act(el, hass, action, entity)        run a tap_action
  *   RusstumShared.resolveImageUrl(hass, url)           absolute URL for an HA image path
+ *   RusstumShared.timestamp(ts, hass.locale, 'relative'|'total')   HA-style "In 3 hours"
  *
  * Colours: named colours use HA's theme variables (--rgb-blue-color …) so
  * themes can restyle them, with Material fallbacks when a theme doesn't set
@@ -101,5 +102,78 @@
     return s;
   }
 
-  window.RusstumShared = { color, COLOR_OPTIONS, act, resolveImageUrl };
+  // ── Relative time exactly like HA's <hui-timestamp-display capitalize> ──
+  // ("In 3 hours", "2 hours ago", "Tomorrow"), ported from HA's frontend.
+  const RS_WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  const RS_DAY_MS = 86400000;
+
+  const rsCapitalize = (str) => {
+    const first = str.codePointAt(0);
+    if (first === undefined) return str;
+    const letter = String.fromCodePoint(first);
+    return letter.toUpperCase() + str.slice(letter.length);
+  };
+
+  function rsFirstWeekday(locale) {
+    const fw = locale?.first_weekday;
+    if (!fw || fw === 'language') {
+      try {
+        const l = new Intl.Locale(locale?.language || navigator.language);
+        const info = l.weekInfo || (typeof l.getWeekInfo === 'function' ? l.getWeekInfo() : null);
+        if (info) return info.firstDay % 7;
+      } catch (e) { /* fall through */ }
+      return 1;
+    }
+    return RS_WEEKDAYS.includes(fw) ? RS_WEEKDAYS.indexOf(fw) : 1;
+  }
+
+  const rsStartOfWeek = (d, weekStartsOn) => {
+    const r = new Date(d);
+    r.setDate(r.getDate() - ((r.getDay() - weekStartsOn + 7) % 7));
+    return r;
+  };
+
+    // HA's selectUnit (src/common/util/select-unit.ts).
+  function rsSelectUnit(from, to, locale) {
+    const T = { second: 59, minute: 59, hour: 22, day: 5, week: 4, month: 11 };
+    const secs = (+from - +to) / 1000;
+    if (Math.abs(secs) < T.second) return { value: Math.round(secs), unit: 'second' };
+    const mins = secs / 60;
+    if (Math.abs(mins) < T.minute) return { value: Math.round(mins), unit: 'minute' };
+    const hours = secs / 3600;
+    if (Math.abs(hours) < T.hour) return { value: Math.round(hours), unit: 'hour' };
+    const fromDate = new Date(from), toDate = new Date(to);
+    fromDate.setHours(0, 0, 0, 0);
+    toDate.setHours(0, 0, 0, 0);
+    const days = Math.round((fromDate - toDate) / RS_DAY_MS);
+    if (days === 0) return { value: Math.round(hours), unit: 'hour' };
+    if (Math.abs(days) < T.day) return { value: days, unit: 'day' };
+    const ws = rsFirstWeekday(locale);
+    const weeks = Math.trunc(Math.round((rsStartOfWeek(fromDate, ws) - rsStartOfWeek(toDate, ws)) / RS_DAY_MS) / 7);
+    if (weeks === 0) return { value: days, unit: 'day' };
+    if (Math.abs(weeks) < T.week) return { value: weeks, unit: 'week' };
+    const years = fromDate.getFullYear() - toDate.getFullYear();
+    const months = years * 12 + fromDate.getMonth() - toDate.getMonth();
+    if (months === 0) return { value: weeks, unit: 'week' };
+    if (Math.abs(months) < T.month || years === 0) return { value: months, unit: 'month' };
+    return { value: Math.round(years), unit: 'year' };
+  }
+
+  // HA's relativeTime (src/common/datetime/relative_time.ts).
+  function rsRelativeTime(from, locale, to, includeTense = true) {
+    const lang = locale?.language || navigator.language;
+    const diff = rsSelectUnit(from, to ?? Date.now(), locale);
+    if (includeTense) return new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'long' }).format(diff.value, diff.unit);
+    return new Intl.NumberFormat(lang, { style: 'unit', unit: diff.unit, unitDisplay: 'long' }).format(Math.abs(diff.value));
+  }
+
+  // hui-timestamp-display with capitalize: "relative" (default) or "total" (uptime).
+  function rsTimestamp(ts, locale, format = 'relative') {
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    const text = format === 'total' ? rsRelativeTime(new Date(), locale, d, false) : rsRelativeTime(d, locale);
+    return rsCapitalize(text);
+  }
+
+  window.RusstumShared = { color, COLOR_OPTIONS, act, resolveImageUrl, timestamp: rsTimestamp, relativeTime: rsRelativeTime };
 })();
